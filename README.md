@@ -48,6 +48,14 @@ Every flag has an environment variable; the flag wins when both are set.
 | `--bitrate` | `XRD_BITRATE` | `2000` | Video bitrate in kbps |
 | `--use-gpu` | `XRD_USE_GPU` | `false` | If true, prefer `nvh264enc` / `h264_nvenc`; default is software `x264enc` |
 | `--capture-tool` | `XRD_CAPTURE_TOOL` | `gstreamer` | `gstreamer`, `ffmpeg`, or `auto` |
+| `--cua-mode` | `XRD_CUA_MODE` | `auto` | Cua Driver bridge mode: `auto` (probe & degrade gracefully), `on` (require at startup), or `off` |
+| `--cua-bin` | `XRD_CUA_BIN` | auto-detected | Path to `cua-driver` binary (searches `PATH` and `~/.local/bin/cua-driver`) |
+| `--cua-socket` | `XRD_CUA_SOCKET` | empty | Optional external `cua-driver serve` socket/pipe path (`mcp --socket <path>`) |
+| `--cua-permission-mode` | `XRD_CUA_PERMISSION_MODE` | `standard` | Permission policy passed via `CUA_DRIVER_PERMISSION_MODE`: `standard`, `bounded`, or `unrestricted` |
+| `--cua-capability-manifest` | `XRD_CUA_CAPABILITY_MANIFEST` | empty | Path to capability manifest JSON (required when `--cua-permission-mode=bounded`) |
+| `--cua-approve-capability-manifest` | `XRD_CUA_APPROVE_CAPABILITY_MANIFEST` | `false` | Explicit launcher approval for the Cua capability manifest (`CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED=1`) |
+| `--cua-allow-script` | `XRD_CUA_ALLOW_SCRIPT` | `true` | Allow sandboxed `run_script` execution via `/api/v1/desktop/cua/script` and remote MCP |
+| `--cua-timeout` | `XRD_CUA_TIMEOUT` | `30s` | Default timeout for `cua-driver` tool calls (`run_script` scales up to `120s`) |
 
 The WebRTC video track is **H.264 only** (no VP8). Default capture is **1280×720 @ 30fps** with software `x264enc` (`tune=zerolatency`). Hardware encode and 1080p/60fps are opt-in via the flags above and are not a measured SLA; this repository does not publish an end-to-end 50–80ms latency claim.
 
@@ -75,7 +83,15 @@ All API endpoints support both `/api/...` and `/api/v1/...` prefixes. Unmatched 
 | `/api/v1/desktop/windows` | GET | **Bearer** | List visible windows |
 | `/api/v1/desktop/windows/focus` | POST | **Bearer** | Focus window by ID or title |
 | `/api/v1/desktop/launch` | POST | **Bearer** | Launch an application on the X11 display |
-| `/api/v1/desktop/mcp/manifest` | GET | **Bearer** | HTTP JSON tool catalog (not a full MCP JSON-RPC/SSE server) |
+| `/api/v1/desktop/cua/status` | GET | **Bearer** | Cua Driver availability, mode, version, transport, tool count, and OS permissions (`503 cua_unavailable` when unavailable) |
+| `/api/v1/desktop/cua/tools` | GET | **Bearer** | Live `cua-driver` tool catalog and JSON input schemas |
+| `/api/v1/desktop/cua/observe` | POST | **Bearer** | Narrow accessibility tree + screenshot (`get_window_state`, or `target:"desktop"` -> `get_desktop_state`) |
+| `/api/v1/desktop/cua/steps` | POST | **Bearer** | Batched semantic actions (`run_steps`) stopping on first error |
+| `/api/v1/desktop/cua/script` | POST | **Bearer** | Sandboxed JS automation (`run_script`, returns `403 cua_script_disabled` if disabled) |
+| `/api/v1/desktop/cua/verify` | POST | **Bearer** | Deterministic UI state predicate check (`verify_state`) |
+| `/api/v1/desktop/cua/call` | POST | **Bearer** | Direct invocation of any `cua-driver` tool (`{"tool":"...","arguments":{...}}`) |
+| `/api/v1/desktop/mcp` | POST | **Bearer** | Streamable HTTP MCP JSON-RPC 2.0 endpoint (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) |
+| `/api/v1/desktop/mcp/manifest` | GET | **Bearer** | HTTP JSON tool catalog & endpoint discovery |
 | `/api/v1/openapi.json` | GET | none | OpenAPI 3.0 document (schema only; no secrets or live desktop state) |
 
 ### Unified Authentication & DSH Remote Compatibility
@@ -110,9 +126,41 @@ curl -X POST "https://desktop.svc.plus/api/v1/desktop/action" \
     ],
     "return_screenshot": true
   }'
+# 3. Observe UI accessibility tree semantically via Cua Driver
+curl -s -X POST "https://desktop.svc.plus/api/v1/desktop/cua/observe" \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"pid": 1234, "query": "Save", "since": "latest"}'
+
+# 4. Call the remote MCP JSON-RPC 2.0 endpoint directly
+curl -s -X POST "https://desktop.svc.plus/api/v1/desktop/mcp" \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Human users watch the agent over the WebRTC stream at `https://desktop.svc.plus/` (SSO cookie or Bearer on session routes). Agent HTTP APIs require `Authorization: Bearer` and do **not** accept cookie-only requests.
+### Remote MCP (Streamable HTTP) for Antigravity (AGY) & MCP Clients
+
+`POST /api/v1/desktop/mcp` (and `/api/desktop/mcp`) implements Streamable HTTP MCP JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). It merges live `cua-driver` semantic tools (when available, respecting `--cua-allow-script`) with the legacy `desktop_*` fallback tools (`desktop_info`, `desktop_screenshot`, `desktop_action`, `desktop_batch_actions`, `desktop_clipboard`, `desktop_list_windows`, `desktop_focus_window`).
+
+Example Antigravity (`mcp_config.json`) remote server entry:
+
+```json
+{
+  "mcpServers": {
+    "xworkmate-remote-desktop": {
+      "serverUrl": "https://desktop.svc.plus/api/v1/desktop/mcp",
+      "headers": {
+        "Authorization": "Bearer ${XRD_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+`/api/v1/desktop/action` also remains backward compatible: when semantic fields (`element_token`, `menu_path`, `pid`, `window_id`, `delivery_mode`, `session`) or `"backend": "cua"` are supplied, actions route through `cua-driver` (returning HTTP `503 cua_unavailable` if unavailable); pass `"backend": "legacy"` or plain `(x, y)` coordinates to force legacy actuation.
+
+Human users watch the agent over the WebRTC stream at `https://desktop.svc.plus/` (SSO cookie or Bearer on session routes). Agent HTTP APIs and `/api/v1/desktop/mcp` require `Authorization: Bearer` and do **not** accept cookie-only requests.
 
 ### Coordinates
 
@@ -169,6 +217,10 @@ Token handling rules:
   behind NAT or has only a private address.
 - If the stream is a white screen, see
   `docs/runbooks/webrtc-remote-desktop-white-screen-runbook.md`.
+- **Cua Driver platform notes**:
+  - **Linux (X11 / Xvfb)**: install `at-spi2-core` so the D-Bus AT-SPI2 accessibility bus is available on the desktop session, and export `ACCESSIBILITY_ENABLED=1` and `GTK_MODULES=gail:atk-bridge` in the desktop session (`DISPLAY` is forwarded to `cua-driver mcp` automatically).
+  - **macOS**: `cua-driver mcp` proxies to signed `CuaDriver.app` so TCC **Accessibility** and **Screen Recording** permissions remain attributed to `CuaDriver.app` (verify with `cua-driver doctor`).
+  - **Windows**: run `xworkmate-remote-desktop` and/or `cua-driver` inside the interactive desktop session (Session 1+) so UI Automation (UIA) and screen capture have desktop access.
 
 ## Tests
 

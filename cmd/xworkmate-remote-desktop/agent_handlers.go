@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -354,9 +356,26 @@ func (s *Server) handleDeviceItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) buildDisplayInfo(ctx context.Context) (*desktop.DisplayInfo, error) {
+	info, err := s.agentCtrl.GetDisplayInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cuaClient != nil {
+		caps := s.cuaClient.Capabilities()
+		info.Capabilities.CuaDriver = &caps
+	} else {
+		info.Capabilities.CuaDriver = &desktop.CuaDriverCapabilities{
+			Mode:       string(desktop.CuaModeOff),
+			MCPJSONRPC: true,
+		}
+	}
+	return info, nil
+}
+
 // handleDesktopInfo returns display geometry, mouse position, active window, and capabilities
 func (s *Server) handleDesktopInfo(w http.ResponseWriter, r *http.Request) {
-	info, err := s.agentCtrl.GetDisplayInfo(r.Context())
+	info, err := s.buildDisplayInfo(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "display_error", err.Error())
 		return
@@ -438,6 +457,82 @@ func (s *Server) handleDesktopScreenshot(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) executeSingleDesktopAction(ctx context.Context, action desktop.AgentAction) (*desktop.ActionResult, error) {
+	if action.WantsCua() {
+		if s.cuaClient == nil {
+			return nil, desktop.ErrCuaUnavailable
+		}
+		return s.cuaClient.ExecuteSemanticAction(ctx, action)
+	}
+	return s.agentCtrl.ExecuteAction(ctx, action)
+}
+
+func (s *Server) executeBatchDesktopActions(
+	ctx context.Context,
+	actions []desktop.AgentAction,
+	returnScreenshot bool,
+	shotOpts desktop.ScreenshotOptions,
+	defaults desktop.AgentAction,
+) (*desktop.BatchActionResult, error) {
+	effective := make([]desktop.AgentAction, len(actions))
+	anyCua := false
+	for i, act := range actions {
+		if strings.TrimSpace(act.Backend) == "" && strings.TrimSpace(defaults.Backend) != "" {
+			act.Backend = defaults.Backend
+		}
+		if strings.TrimSpace(act.Session) == "" && strings.TrimSpace(defaults.Session) != "" {
+			act.Session = defaults.Session
+		}
+		if act.WantsCua() {
+			anyCua = true
+		}
+		effective[i] = act
+	}
+
+	if !anyCua {
+		return s.agentCtrl.ExecuteBatch(ctx, effective, returnScreenshot, shotOpts)
+	}
+
+	start := time.Now()
+	res := &desktop.BatchActionResult{
+		Success: true,
+		Results: make([]desktop.ActionResult, 0, len(effective)),
+	}
+
+	for _, act := range effective {
+		actRes, err := s.executeSingleDesktopAction(ctx, act)
+		if errors.Is(err, desktop.ErrCuaUnavailable) {
+			return nil, err
+		}
+		if actRes != nil {
+			res.Results = append(res.Results, *actRes)
+		}
+		if err != nil {
+			res.Success = false
+			break
+		}
+		res.ExecutedActions++
+	}
+
+	res.TotalDurationMs = time.Since(start).Milliseconds()
+
+	if returnScreenshot {
+		rawBytes, format, shotErr := s.agentCtrl.CaptureScreenshot(ctx, shotOpts)
+		if shotErr == nil && len(rawBytes) > 0 {
+			wWidth, wHeight := s.agentCtrl.GetGeometry()
+			res.Screenshot = &desktop.ScreenshotBase64Result{
+				Format:    format,
+				Width:     wWidth,
+				Height:    wHeight,
+				Base64:    base64.StdEncoding.EncodeToString(rawBytes),
+				Timestamp: time.Now().Unix(),
+			}
+		}
+	}
+
+	return res, nil
+}
+
 // handleDesktopAction executes single or batch actions for AI agents
 func (s *Server) handleDesktopAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -470,8 +565,16 @@ func (s *Server) handleDesktopAction(w http.ResponseWriter, r *http.Request) {
 
 	// Case 1: Batch of actions
 	if len(req.Actions) > 0 {
-		batchRes, batchErr := s.agentCtrl.ExecuteBatch(r.Context(), req.Actions, req.ReturnScreenshot, shotOpts)
+		batchRes, batchErr := s.executeBatchDesktopActions(r.Context(), req.Actions, req.ReturnScreenshot, shotOpts, req.AgentAction)
 		if batchErr != nil {
+			if errors.Is(batchErr, desktop.ErrCuaUnavailable) {
+				writeCuaUnavailable(w, batchErr.Error())
+				return
+			}
+			if errors.Is(batchErr, desktop.ErrCuaScriptDisabled) {
+				writeJSONError(w, http.StatusForbidden, "cua_script_disabled", batchErr.Error())
+				return
+			}
 			writeJSON(w, http.StatusInternalServerError, batchRes)
 			return
 		}
@@ -480,8 +583,16 @@ func (s *Server) handleDesktopAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Case 2: Single action
-	actionRes, actErr := s.agentCtrl.ExecuteAction(r.Context(), req.AgentAction)
+	actionRes, actErr := s.executeSingleDesktopAction(r.Context(), req.AgentAction)
 	if actErr != nil {
+		if errors.Is(actErr, desktop.ErrCuaUnavailable) {
+			writeCuaUnavailable(w, actErr.Error())
+			return
+		}
+		if errors.Is(actErr, desktop.ErrCuaScriptDisabled) {
+			writeJSONError(w, http.StatusForbidden, "cua_script_disabled", actErr.Error())
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"success": false,
 			"error":   actErr.Error(),

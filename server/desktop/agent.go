@@ -41,6 +41,15 @@ type AgentAction struct {
 	Normalized *bool    `json:"normalized,omitempty"`  // explicit coord interpretation
 	CoordMode  string   `json:"coord_mode,omitempty"`  // "normalized", "pixel", or "auto"
 	Mode       string   `json:"mode,omitempty"`        // type injection: "type", "paste", or "auto"
+
+	// Optional semantic control fields routed through cua-driver when present.
+	ElementToken string   `json:"element_token,omitempty"` // accessibility element handle (<snapshot_id>:<row>)
+	PID          int      `json:"pid,omitempty"`           // target process ID
+	WindowID     string   `json:"window_id,omitempty"`     // target window ID
+	MenuPath     []string `json:"menu_path,omitempty"`     // native menu path for invoke_menu
+	DeliveryMode string   `json:"delivery_mode,omitempty"` // "background" or "foreground"
+	Session      string   `json:"session,omitempty"`       // semantic lifecycle session label
+	Backend      string   `json:"backend,omitempty"`       // "auto", "cua", or "legacy"
 }
 
 // ScreenshotOptions configures screen capture
@@ -66,11 +75,12 @@ type WindowInfo struct {
 
 // AgentCapabilities details what operations this desktop host supports
 type AgentCapabilities struct {
-	Screenshot       bool     `json:"screenshot"`
-	Actions          []string `json:"actions"`
-	Clipboard        bool     `json:"clipboard"`
-	WindowManagement bool     `json:"window_management"`
-	Apps             bool     `json:"apps"`
+	Screenshot       bool                   `json:"screenshot"`
+	Actions          []string               `json:"actions"`
+	Clipboard        bool                   `json:"clipboard"`
+	WindowManagement bool                   `json:"window_management"`
+	Apps             bool                   `json:"apps"`
+	CuaDriver        *CuaDriverCapabilities `json:"cua_driver,omitempty"`
 }
 
 // DisplayInfo provides viewport metadata for AI perception
@@ -904,7 +914,7 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 	actionProperties := map[string]any{
 		"action": map[string]any{
 			"type":        "string",
-			"enum":        []string{"click", "double_click", "right_click", "move", "mouse_down", "mouse_up", "drag", "scroll", "key", "type", "sleep"},
+			"enum":        []string{"click", "double_click", "right_click", "move", "mouse_down", "mouse_up", "drag", "scroll", "key", "type", "set_value", "invoke_menu", "sleep"},
 			"description": "Action type to perform",
 		},
 		"x": map[string]any{
@@ -915,31 +925,50 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 			"type":        "number",
 			"description": "Y coordinate (same rules as x)",
 		},
-		"from_x":      map[string]any{"type": "number", "description": "Drag start X (preferred)"},
-		"from_y":      map[string]any{"type": "number", "description": "Drag start Y (preferred)"},
-		"to_x":        map[string]any{"type": "number", "description": "Drag end X"},
-		"to_y":        map[string]any{"type": "number", "description": "Drag end Y"},
-		"button":      map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "description": "Mouse button"},
-		"count":       map[string]any{"type": "integer", "description": "Click or scroll repeat count"},
-		"clicks":      map[string]any{"type": "integer", "description": "Alias for count"},
-		"text":        map[string]any{"type": "string", "description": "Text to type or paste"},
-		"key":         map[string]any{"type": "string", "description": "Key or hotkey combo (e.g. Return, ctrl+c)"},
-		"keys":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alias for key, e.g. [\"ctrl\",\"c\"]"},
-		"direction":   map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}, "description": "Scroll direction alias"},
-		"amount":      map[string]any{"type": "integer", "description": "Scroll repeat alias for count"},
-		"duration_ms": map[string]any{"type": "integer", "description": "Sleep duration in milliseconds"},
-		"normalized":  map[string]any{"type": "boolean", "description": "Explicit coordinate mode; overrides auto detection"},
-		"coord_mode":  map[string]any{"type": "string", "enum": []string{"auto", "normalized", "pixel"}, "description": "Coordinate interpretation"},
-		"mode":        map[string]any{"type": "string", "enum": []string{"auto", "type", "paste"}, "description": "For type: short ASCII uses xdotool type; paste/auto-long/non-ASCII uses clipboard + ctrl+v"},
+		"from_x":        map[string]any{"type": "number", "description": "Drag start X (preferred)"},
+		"from_y":        map[string]any{"type": "number", "description": "Drag start Y (preferred)"},
+		"to_x":          map[string]any{"type": "number", "description": "Drag end X"},
+		"to_y":          map[string]any{"type": "number", "description": "Drag end Y"},
+		"button":        map[string]any{"type": "string", "enum": []string{"left", "middle", "right"}, "description": "Mouse button"},
+		"count":         map[string]any{"type": "integer", "description": "Click or scroll repeat count"},
+		"clicks":        map[string]any{"type": "integer", "description": "Alias for count"},
+		"text":          map[string]any{"type": "string", "description": "Text to type, paste, or set_value"},
+		"key":           map[string]any{"type": "string", "description": "Key or hotkey combo (e.g. Return, ctrl+c)"},
+		"keys":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Alias for key, e.g. [\"ctrl\",\"c\"]"},
+		"direction":     map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}, "description": "Scroll direction alias"},
+		"amount":        map[string]any{"type": "integer", "description": "Scroll repeat alias for count"},
+		"duration_ms":   map[string]any{"type": "integer", "description": "Sleep or drag duration in milliseconds"},
+		"normalized":    map[string]any{"type": "boolean", "description": "Explicit coordinate mode; overrides auto detection"},
+		"coord_mode":    map[string]any{"type": "string", "enum": []string{"auto", "normalized", "pixel"}, "description": "Coordinate interpretation"},
+		"mode":          map[string]any{"type": "string", "enum": []string{"auto", "type", "paste"}, "description": "For type: short ASCII uses xdotool type; paste/auto-long/non-ASCII uses clipboard + ctrl+v"},
+		"element_token": map[string]any{"type": "string", "description": "Accessibility element token (<snapshot_id>:<row>) for cua-driver semantic actions"},
+		"pid":           map[string]any{"type": "integer", "description": "Target process ID for cua-driver semantic actions"},
+		"window_id":     map[string]any{"type": "string", "description": "Target window ID for cua-driver semantic actions"},
+		"menu_path":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Native menu path for invoke_menu"},
+		"delivery_mode": map[string]any{"type": "string", "enum": []string{"background", "foreground"}, "description": "Semantic delivery mode for cua-driver"},
+		"session":       map[string]any{"type": "string", "description": "Semantic lifecycle session label"},
+		"backend":       map[string]any{"type": "string", "enum": []string{"auto", "cua", "legacy"}, "description": "Execution backend selection"},
 	}
+
+	baseURL := strings.TrimRight(strings.TrimSpace(serverBaseURL), "/")
 
 	return map[string]any{
 		"protocolVersion": "2024-11-05",
-		"transport":       "http+json catalog (not a full MCP JSON-RPC/SSE server)",
+		"transport":       "http+json catalog (use POST /api/v1/desktop/mcp for Streamable HTTP MCP JSON-RPC 2.0, and /api/v1/desktop/cua/* for semantic REST endpoints)",
 		"auth":            "Authorization: Bearer <token> is required. Session cookies are not accepted on this endpoint.",
 		"serverInfo": map[string]string{
 			"name":    "xworkmate-remote-desktop",
 			"version": "1.0.0",
+		},
+		"endpoints": map[string]any{
+			"mcp_jsonrpc": baseURL + "/api/v1/desktop/mcp",
+			"cua_status":  baseURL + "/api/v1/desktop/cua/status",
+			"cua_tools":   baseURL + "/api/v1/desktop/cua/tools",
+			"cua_observe": baseURL + "/api/v1/desktop/cua/observe",
+			"cua_steps":   baseURL + "/api/v1/desktop/cua/steps",
+			"cua_script":  baseURL + "/api/v1/desktop/cua/script",
+			"cua_verify":  baseURL + "/api/v1/desktop/cua/verify",
+			"cua_call":    baseURL + "/api/v1/desktop/cua/call",
 		},
 		"tools": []map[string]any{
 			{

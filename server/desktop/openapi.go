@@ -29,9 +29,16 @@ func GenerateOpenAPI() map[string]any {
 			"direction":   map[string]any{"type": "string", "enum": []string{"up", "down", "left", "right"}},
 			"amount":      map[string]any{"type": "integer", "description": "Alias for scroll count"},
 			"duration_ms": map[string]any{"type": "integer"},
-			"normalized":  map[string]any{"type": "boolean"},
-			"coord_mode":  map[string]any{"type": "string", "enum": []string{"auto", "normalized", "pixel"}},
-			"mode":        map[string]any{"type": "string", "enum": []string{"auto", "type", "paste"}, "description": "Type injection mode"},
+			"normalized":    map[string]any{"type": "boolean"},
+			"coord_mode":    map[string]any{"type": "string", "enum": []string{"auto", "normalized", "pixel"}},
+			"mode":          map[string]any{"type": "string", "enum": []string{"auto", "type", "paste"}, "description": "Type injection mode"},
+			"element_token": map[string]any{"type": "string", "description": "Accessibility element handle (<snapshot_id>:<row>) for cua-driver"},
+			"pid":           map[string]any{"type": "integer", "description": "Target process ID for semantic control"},
+			"window_id":     map[string]any{"type": "string", "description": "Target window ID for semantic control"},
+			"menu_path":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Native application menu path for invoke_menu"},
+			"delivery_mode": map[string]any{"type": "string", "enum": []string{"background", "foreground"}, "description": "Semantic delivery mode for cua-driver"},
+			"session":       map[string]any{"type": "string", "description": "Semantic lifecycle session label"},
+			"backend":       map[string]any{"type": "string", "enum": []string{"auto", "cua", "legacy"}, "description": "Execution backend selection"},
 		},
 	}
 
@@ -116,7 +123,206 @@ func GenerateOpenAPI() map[string]any {
 				"post": map[string]any{"summary": "Launch a desktop application", "security": bearer, "requestBody": map[string]any{"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "args": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, "required": []string{"command"}}}}}, "responses": map[string]any{"200": map[string]any{"description": "Launched"}, "401": map[string]any{"description": "Unauthorized"}}},
 			},
 			"/api/v1/desktop/mcp/manifest": map[string]any{
-				"get": map[string]any{"summary": "HTTP JSON tool catalog inspired by MCP (not a full MCP transport)", "security": bearer, "responses": map[string]any{"200": map[string]any{"description": "Manifest"}, "401": map[string]any{"description": "Unauthorized"}}},
+				"get": map[string]any{"summary": "HTTP JSON tool catalog; use POST /api/v1/desktop/mcp for live Streamable HTTP MCP JSON-RPC 2.0", "security": bearer, "responses": map[string]any{"200": map[string]any{"description": "Manifest"}, "401": map[string]any{"description": "Unauthorized"}}},
+			},
+			"/api/v1/desktop/mcp": map[string]any{
+				"post": map[string]any{
+					"summary":  "Streamable HTTP MCP JSON-RPC 2.0 server (initialize, notifications/initialized, ping, tools/list, tools/call)",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"jsonrpc", "method"},
+									"properties": map[string]any{
+										"jsonrpc": map[string]any{"type": "string", "enum": []string{"2.0"}},
+										"id":      map[string]any{"description": "JSON-RPC request ID (omit for notifications)"},
+										"method":  map[string]any{"type": "string"},
+										"params":  map[string]any{"type": "object"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "JSON-RPC 2.0 response"},
+						"202": map[string]any{"description": "Notification accepted"},
+						"401": map[string]any{"description": "Unauthorized"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/status": map[string]any{
+				"get": map[string]any{
+					"summary":  "Cua Driver availability, mode, version, transport, tool count, and OS permission status",
+					"security": bearer,
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Cua Driver status"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/tools": map[string]any{
+				"get": map[string]any{
+					"summary":  "List live Cua Driver MCP tools and JSON input schemas",
+					"security": bearer,
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Tool list"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/observe": map[string]any{
+				"post": map[string]any{
+					"summary":  "Observe window accessibility tree + screenshot (get_window_state) or full desktop (target=desktop -> get_desktop_state)",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"target":                     map[string]any{"type": "string", "enum": []string{"window", "desktop"}},
+										"pid":                        map[string]any{"type": "integer"},
+										"window_id":                  map[string]any{"type": "integer"},
+										"query":                      map[string]any{"type": "string"},
+										"max_elements":               map[string]any{"type": "integer"},
+										"max_depth":                  map[string]any{"type": "integer"},
+										"since":                      map[string]any{"type": "string"},
+										"include_accessibility_tree": map[string]any{"type": "boolean"},
+										"include_screenshot":         map[string]any{"type": "boolean"},
+										"session":                    map[string]any{"type": "string"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Observation result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/steps": map[string]any{
+				"post": map[string]any{
+					"summary":  "Execute a batch of semantic steps via cua-driver run_steps",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"steps"},
+									"properties": map[string]any{
+										"steps":   map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+										"observe": map[string]any{"type": "object"},
+										"session": map[string]any{"type": "string"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Batch step result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/script": map[string]any{
+				"post": map[string]any{
+					"summary":  "Execute a sandboxed JavaScript program via cua-driver run_script",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"script"},
+									"properties": map[string]any{
+										"script":     map[string]any{"type": "string"},
+										"max_calls":  map[string]any{"type": "integer"},
+										"timeout_ms": map[string]any{"type": "integer"},
+										"session":    map[string]any{"type": "string"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Script execution result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"403": map[string]any{"description": "Script execution disabled"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/verify": map[string]any{
+				"post": map[string]any{
+					"summary":  "Verify bounded UI state predicates via cua-driver verify_state",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"expect"},
+									"properties": map[string]any{
+										"pid":       map[string]any{"type": "integer"},
+										"window_id": map[string]any{"type": "integer"},
+										"expect":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+										"session":   map[string]any{"type": "string"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Verification result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/cua/call": map[string]any{
+				"post": map[string]any{
+					"summary":  "Invoke any Cua Driver MCP tool directly",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"tool"},
+									"properties": map[string]any{
+										"tool":      map[string]any{"type": "string"},
+										"arguments": map[string]any{"type": "object"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Tool result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"403": map[string]any{"description": "Tool disabled by policy"},
+						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
 			},
 			"/api/v1/openapi.json": map[string]any{
 				"get": map[string]any{"summary": "OpenAPI 3.0 document (public; contains no secrets or live state)", "security": []any{}, "responses": map[string]any{"200": map[string]any{"description": "OpenAPI document"}}},

@@ -60,8 +60,16 @@ type Config struct {
 	Height        int
 	FPS           int
 	Bitrate       int
-	UseGPU        bool
-	CaptureTool   string
+	UseGPU                bool
+	CaptureTool           string
+	CuaMode               string
+	CuaBin                string
+	CuaSocket             string
+	CuaPermissionMode     string
+	CuaCapabilityManifest string
+	CuaApproveManifest    bool
+	CuaAllowScript        bool
+	CuaTimeout            time.Duration
 }
 
 func getEnv(key, fallback string) string {
@@ -154,6 +162,14 @@ func parseFlagsAndEnv(args []string) (Config, bool, error) {
 		bitrateFlag       = fs.Int("bitrate", parseInt(os.Getenv("XRD_BITRATE"), 2000), "Video bitrate in kbps")
 		useGPUFlag        = fs.Bool("use-gpu", parseBool(os.Getenv("XRD_USE_GPU"), false), "Use NVENC/nvh264enc when available (default: software x264enc)")
 		captureToolFlag   = fs.String("capture-tool", getEnv("XRD_CAPTURE_TOOL", "gstreamer"), "Capture pipeline: gstreamer, ffmpeg, or auto")
+		cuaModeFlag       = fs.String("cua-mode", getEnv("XRD_CUA_MODE", string(desktop.CuaModeAuto)), "Cua Driver mode: auto, on, or off")
+		cuaBinFlag        = fs.String("cua-bin", getEnv("XRD_CUA_BIN", ""), "Path to cua-driver binary (auto-detected if empty)")
+		cuaSocketFlag     = fs.String("cua-socket", getEnv("XRD_CUA_SOCKET", ""), "Optional cua-driver serve socket/pipe path")
+		cuaPermModeFlag   = fs.String("cua-permission-mode", getEnv("XRD_CUA_PERMISSION_MODE", "standard"), "Cua Driver permission mode: standard, bounded, or unrestricted")
+		cuaManifestFlag   = fs.String("cua-capability-manifest", getEnv("XRD_CUA_CAPABILITY_MANIFEST", ""), "Path to Cua Driver capability manifest JSON (required for bounded mode)")
+		cuaApproveFlag    = fs.Bool("cua-approve-capability-manifest", parseBool(os.Getenv("XRD_CUA_APPROVE_CAPABILITY_MANIFEST"), false), "Explicit launcher approval for the Cua capability manifest")
+		cuaAllowScript    = fs.Bool("cua-allow-script", parseBool(os.Getenv("XRD_CUA_ALLOW_SCRIPT"), true), "Allow sandboxed run_script execution via Cua REST/MCP APIs")
+		cuaTimeoutFlag    = fs.Duration("cua-timeout", parseDuration(os.Getenv("XRD_CUA_TIMEOUT"), 30*time.Second), "Default timeout for Cua Driver tool calls")
 		versionFlag       = fs.Bool("version", false, "Print version and exit")
 	)
 
@@ -183,8 +199,41 @@ func parseFlagsAndEnv(args []string) (Config, bool, error) {
 		Height:        *heightFlag,
 		FPS:           *fpsFlag,
 		Bitrate:       *bitrateFlag,
-		UseGPU:        *useGPUFlag,
-		CaptureTool:   strings.TrimSpace(*captureToolFlag),
+		UseGPU:                *useGPUFlag,
+		CaptureTool:           strings.TrimSpace(*captureToolFlag),
+		CuaMode:               strings.ToLower(strings.TrimSpace(*cuaModeFlag)),
+		CuaBin:                strings.TrimSpace(*cuaBinFlag),
+		CuaSocket:             strings.TrimSpace(*cuaSocketFlag),
+		CuaPermissionMode:     strings.ToLower(strings.TrimSpace(*cuaPermModeFlag)),
+		CuaCapabilityManifest: strings.TrimSpace(*cuaManifestFlag),
+		CuaApproveManifest:    *cuaApproveFlag,
+		CuaAllowScript:        *cuaAllowScript,
+		CuaTimeout:            *cuaTimeoutFlag,
+	}
+
+	switch cfg.CuaMode {
+	case "", string(desktop.CuaModeAuto), string(desktop.CuaModeOn), string(desktop.CuaModeOff):
+		if cfg.CuaMode == "" {
+			cfg.CuaMode = string(desktop.CuaModeAuto)
+		}
+	default:
+		return Config{}, false, fmt.Errorf("invalid cua-mode %q: expected auto, on, or off", cfg.CuaMode)
+	}
+
+	switch cfg.CuaPermissionMode {
+	case "", "standard":
+		cfg.CuaPermissionMode = "standard"
+	case "bounded":
+		if cfg.CuaCapabilityManifest == "" {
+			return Config{}, false, errors.New("cua-capability-manifest is required when cua-permission-mode=bounded")
+		}
+	case "unrestricted":
+	default:
+		return Config{}, false, fmt.Errorf("invalid cua-permission-mode %q: expected standard, bounded, or unrestricted", cfg.CuaPermissionMode)
+	}
+
+	if cfg.CuaTimeout <= 0 {
+		cfg.CuaTimeout = 30 * time.Second
 	}
 
 	if cfg.AccountsURL != "" {
@@ -253,6 +302,8 @@ type Server struct {
 	cfg        Config
 	service    *desktop.Service
 	agentCtrl  *desktop.AgentController
+	cuaClient  desktop.SemanticDriver
+	cuaInitErr error
 	controlGw  *desktop.ControlGateway
 	httpClient *http.Client
 	mu         sync.Mutex
@@ -262,16 +313,60 @@ type Server struct {
 	authCache  map[string]authCacheEntry
 }
 
+func (c Config) cuaConfig() desktop.CuaConfig {
+	mode := desktop.CuaMode(strings.ToLower(strings.TrimSpace(c.CuaMode)))
+	if mode == "" {
+		mode = desktop.CuaModeAuto
+	}
+	permMode := strings.ToLower(strings.TrimSpace(c.CuaPermissionMode))
+	if permMode == "" {
+		permMode = "standard"
+	}
+	timeout := c.CuaTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return desktop.CuaConfig{
+		Mode:               mode,
+		BinaryPath:         strings.TrimSpace(c.CuaBin),
+		SocketPath:         strings.TrimSpace(c.CuaSocket),
+		Display:            strings.TrimSpace(c.Display),
+		PermissionMode:     permMode,
+		CapabilityManifest: strings.TrimSpace(c.CuaCapabilityManifest),
+		ApproveManifest:    c.CuaApproveManifest,
+		AllowScript:        c.CuaAllowScript,
+		Timeout:            timeout,
+	}
+}
+
 func NewServer(cfg Config) *Server {
+	var cuaDriver desktop.SemanticDriver
+	cuaClient, cuaErr := desktop.NewCuaClient(cfg.cuaConfig())
+	if cuaErr != nil {
+		log.Printf("Cua Driver initialization error (mode=%s): %v", cfg.CuaMode, cuaErr)
+	} else if cuaClient != nil {
+		cuaDriver = cuaClient
+	}
+
 	return &Server{
 		cfg:        cfg,
 		service:    desktop.GetService(),
 		agentCtrl:  desktop.NewAgentController(cfg.Display),
+		cuaClient:  cuaDriver,
+		cuaInitErr: cuaErr,
 		controlGw:  desktop.NewControlGateway(),
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 		devices:    make(map[string]map[string]any),
 		authCache:  make(map[string]authCacheEntry),
 	}
+}
+
+// Close releases server-owned Cua Driver subprocess resources.
+func (s *Server) Close() error {
+	if s.cuaClient != nil {
+		return s.cuaClient.Close()
+	}
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1207,6 +1302,24 @@ func (s *Server) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/desktop/launch", s.apiAuthMiddleware(s.handleDesktopLaunch))
 	mux.HandleFunc("/api/v1/desktop/launch", s.apiAuthMiddleware(s.handleDesktopLaunch))
 
+	// Cua Driver semantic REST APIs & Streamable HTTP MCP JSON-RPC 2.0 (Bearer-only)
+	mux.HandleFunc("/api/desktop/cua/status", s.apiAuthMiddleware(s.handleCuaStatus))
+	mux.HandleFunc("/api/v1/desktop/cua/status", s.apiAuthMiddleware(s.handleCuaStatus))
+	mux.HandleFunc("/api/desktop/cua/tools", s.apiAuthMiddleware(s.handleCuaTools))
+	mux.HandleFunc("/api/v1/desktop/cua/tools", s.apiAuthMiddleware(s.handleCuaTools))
+	mux.HandleFunc("/api/desktop/cua/observe", s.apiAuthMiddleware(s.handleCuaObserve))
+	mux.HandleFunc("/api/v1/desktop/cua/observe", s.apiAuthMiddleware(s.handleCuaObserve))
+	mux.HandleFunc("/api/desktop/cua/steps", s.apiAuthMiddleware(s.handleCuaSteps))
+	mux.HandleFunc("/api/v1/desktop/cua/steps", s.apiAuthMiddleware(s.handleCuaSteps))
+	mux.HandleFunc("/api/desktop/cua/script", s.apiAuthMiddleware(s.handleCuaScript))
+	mux.HandleFunc("/api/v1/desktop/cua/script", s.apiAuthMiddleware(s.handleCuaScript))
+	mux.HandleFunc("/api/desktop/cua/verify", s.apiAuthMiddleware(s.handleCuaVerify))
+	mux.HandleFunc("/api/v1/desktop/cua/verify", s.apiAuthMiddleware(s.handleCuaVerify))
+	mux.HandleFunc("/api/desktop/cua/call", s.apiAuthMiddleware(s.handleCuaCall))
+	mux.HandleFunc("/api/v1/desktop/cua/call", s.apiAuthMiddleware(s.handleCuaCall))
+	mux.HandleFunc("/api/desktop/mcp", s.apiAuthMiddleware(s.handleMCP))
+	mux.HandleFunc("/api/v1/desktop/mcp", s.apiAuthMiddleware(s.handleMCP))
+
 	// MCP catalog requires Bearer. OpenAPI is public (schema only; no live state or secrets).
 	mux.HandleFunc("/api/desktop/mcp/manifest", s.apiAuthMiddleware(s.handleMCPManifest))
 	mux.HandleFunc("/api/v1/desktop/mcp/manifest", s.apiAuthMiddleware(s.handleMCPManifest))
@@ -1226,6 +1339,10 @@ func main() {
 	}
 
 	srv := NewServer(cfg)
+	if srv.cuaInitErr != nil {
+		_ = srv.Close()
+		log.Fatalf("Cua Driver startup error: %v", srv.cuaInitErr)
+	}
 	mux := srv.setupRoutes()
 
 	httpServer := &http.Server{
@@ -1256,5 +1373,8 @@ func main() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	if err := srv.Close(); err != nil {
+		log.Printf("Error closing server resources: %v", err)
+	}
 	log.Println("Shutdown complete.")
 }
