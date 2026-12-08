@@ -711,6 +711,11 @@
       const hasAccounts = Boolean(authState.accounts_enabled);
       const isAcctUser = Boolean(authState.authenticated && authState.user);
       const hasToken = tokenInput.value.trim().length > 0;
+      const isAuthed = Boolean(authState.authenticated || hasToken);
+      if (aiAgentBtn) {
+        aiAgentBtn.hidden = !isAuthed;
+        aiAgentBtn.disabled = !isAuthed;
+      }
 
       if (isAcctUser) {
         const label = authState.user.email || authState.user.name || authState.user.user_id || "Authenticated";
@@ -942,6 +947,14 @@ Authorization: Bearer ${tok}
       aiAgentBtn.addEventListener("click", async () => {
         const origin = window.location.origin;
         const token = (tokenInput && tokenInput.value.trim()) || authState.token || "";
+        if (!authState.authenticated && !token) {
+          if (authState.accounts_enabled && typeof openLoginDialog === "function") {
+            openLoginDialog();
+          } else {
+            alert("请先登录认证或输入访问令牌 (Bearer Token)");
+          }
+          return;
+        }
         const displayToken = maskToken(token);
         if (agentActiveToken) {
           agentActiveToken.textContent = displayToken || "(未获取到访问令牌，请检查服务器配置)";
