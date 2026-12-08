@@ -24,6 +24,7 @@ type InputEvent struct {
 	Key    string  `json:"key,omitempty"`    // key symbol or keycode
 	Width  int     `json:"width,omitempty"`  // target display width for "resize"
 	Height int     `json:"height,omitempty"` // target display height for "resize"
+	Text   string  `json:"text,omitempty"`   // clipboard text for "clipboard_paste"
 }
 
 // XdotoolInjector injects inputs by writing to a persistent xdotool process stdin

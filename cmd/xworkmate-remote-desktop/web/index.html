@@ -555,6 +555,17 @@
         console.log("Input data channel open");
         sendResizeIfNeeded();
       };
+
+      window.addEventListener("paste", (e) => {
+        if (!inputDc || inputDc.readyState !== "open") return;
+        const active = document.activeElement;
+        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+        const text = e.clipboardData && e.clipboardData.getData("text/plain");
+        if (text) {
+          e.preventDefault();
+          sendInputEvent(inputDc, { type: "clipboard_paste", text });
+        }
+      });
       moveDc.onopen = () => console.log("Move data channel open");
 
       pc.ontrack = (event) => {

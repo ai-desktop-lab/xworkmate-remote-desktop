@@ -146,6 +146,17 @@ func (w *WebRTCServer) InitPeerConnectionWithOptions(iceServers []string, opts W
 				}
 				return
 			}
+			if event.Type == "clipboard_paste" {
+				if err := setClipboardText(event.Text); err != nil {
+					log.Printf("Failed to set clipboard text: %v", err)
+					return
+				}
+				_ = w.inputInjector.Inject(InputEvent{Type: "key_down", Key: "Control_L"})
+				_ = w.inputInjector.Inject(InputEvent{Type: "key_down", Key: "v"})
+				_ = w.inputInjector.Inject(InputEvent{Type: "key_up", Key: "v"})
+				_ = w.inputInjector.Inject(InputEvent{Type: "key_up", Key: "Control_L"})
+				return
+			}
 			if err := w.inputInjector.Inject(event); err != nil {
 				log.Printf("Failed to inject input event: %v", err)
 			}
