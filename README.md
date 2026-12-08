@@ -141,7 +141,11 @@ curl -s -X POST "https://desktop.svc.plus/api/v1/desktop/mcp" \
 
 ### Remote MCP (Streamable HTTP) for Antigravity (AGY) & MCP Clients
 
-`POST /api/v1/desktop/mcp` (and `/api/desktop/mcp`) implements Streamable HTTP MCP JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). It merges live `cua-driver` semantic tools (when available, respecting `--cua-allow-script`) with the legacy `desktop_*` fallback tools (`desktop_info`, `desktop_screenshot`, `desktop_action`, `desktop_batch_actions`, `desktop_clipboard`, `desktop_list_windows`, `desktop_focus_window`).
+`POST /api/v1/desktop/mcp` (and `/api/desktop/mcp`) implements Streamable HTTP MCP JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). It aggregates:
+
+1. **Lightweight Browser MCP (`BrowserClient`)** — defaults to `agent-browser mcp` (`AGENT_BROWSER_AUTO_CONNECT=1` / `--browser-cdp-url`) to attach directly to the host Chrome without bundling a separate browser, with optional `--browser-backend=playwright-extension` or `chrome-devtools` profiles (see [docs/browser-mcp-integration-architecture.md](docs/browser-mcp-integration-architecture.md));
+2. **`cua-driver` semantic OS tools** (when available, respecting `--cua-allow-script`);
+3. **Legacy `desktop_*` fallback tools** (`desktop_info`, `desktop_screenshot`, `desktop_action`, `desktop_batch_actions`, `desktop_clipboard`, `desktop_list_windows`, `desktop_focus_window`).
 
 Example Antigravity (`mcp_config.json`) remote server entry:
 

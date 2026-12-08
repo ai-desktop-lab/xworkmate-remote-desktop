@@ -154,7 +154,7 @@ func (s *Server) handleMCPInitialize(w http.ResponseWriter, req mcpRPCRequest) {
 			"name":    "xworkmate-remote-desktop",
 			"version": version,
 		},
-		"instructions": "XWorkmate Remote Desktop MCP server. Prefer cua-driver semantic tools when available; use desktop_* tools for fallback screenshot, pixel actuation, clipboard, and X11 window control.",
+		"instructions": "XWorkmate Remote Desktop MCP server. Prefer lightweight browser MCP tools (agent-browser by default) for Chrome/web automation, cua-driver semantic tools for native OS apps/dialogs, and desktop_* tools for fallback screenshot, pixel actuation, clipboard, and X11 window control.",
 	})
 }
 
@@ -169,6 +169,26 @@ func (s *Server) handleMCPToolsList(w http.ResponseWriter, r *http.Request, req 
 
 	tools := make([]map[string]any, 0, 32)
 	seen := make(map[string]bool)
+
+	if s.browserClient != nil && s.browserClient.Available() {
+		if browserTools, err := s.browserClient.ListTools(r.Context()); err == nil {
+			for _, t := range browserTools {
+				if t.Name == "" || seen[t.Name] {
+					continue
+				}
+				seen[t.Name] = true
+				schema := t.InputSchema
+				if schema == nil {
+					schema = map[string]any{"type": "object"}
+				}
+				tools = append(tools, map[string]any{
+					"name":        t.Name,
+					"description": t.Description,
+					"inputSchema": schema,
+				})
+			}
+		}
+	}
 
 	if s.cuaClient != nil {
 		if cuaTools, err := s.cuaClient.ListTools(r.Context()); err == nil {
@@ -237,6 +257,23 @@ func (s *Server) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, req 
 			return
 		}
 		writeMCPRPCResult(w, req.ID, res)
+		return
+	}
+
+	if s.browserClient != nil && s.browserClient.HasTool(r.Context(), name) {
+		res, err := s.browserClient.CallTool(r.Context(), name, params.Arguments)
+		if err != nil {
+			switch {
+			case errors.Is(err, desktop.ErrBrowserUnavailable):
+				writeMCPRPCError(w, req.ID, mcpJSONRPCErrorUnavailable, err.Error(), map[string]any{"error": "browser_unavailable"})
+			case errors.Is(err, context.DeadlineExceeded):
+				writeMCPRPCError(w, req.ID, mcpJSONRPCErrorTimeout, err.Error(), map[string]any{"error": "browser_timeout"})
+			default:
+				writeMCPRPCError(w, req.ID, mcpJSONRPCErrorServer, err.Error(), map[string]any{"error": "browser_error"})
+			}
+			return
+		}
+		writeMCPRPCResult(w, req.ID, cuaCallResultPayload(res))
 		return
 	}
 

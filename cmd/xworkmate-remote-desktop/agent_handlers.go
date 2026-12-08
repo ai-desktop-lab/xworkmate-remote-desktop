@@ -370,6 +370,16 @@ func (s *Server) buildDisplayInfo(ctx context.Context) (*desktop.DisplayInfo, er
 			MCPJSONRPC: true,
 		}
 	}
+	if s.browserClient != nil {
+		bcaps := s.browserClient.Capabilities()
+		info.Capabilities.BrowserMCP = &bcaps
+	} else {
+		info.Capabilities.BrowserMCP = &desktop.BrowserCapabilities{
+			Mode:       string(desktop.BrowserModeOff),
+			Backend:    string(desktop.BrowserBackendAgentBrowser),
+			MCPJSONRPC: true,
+		}
+	}
 	return info, nil
 }
 

@@ -20,6 +20,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GO_WANT_CUA_HELPER") == "1" {
 		os.Exit(runFakeCuaMCPServer())
 	}
+	if os.Getenv("GO_WANT_BROWSER_HELPER") == "1" {
+		os.Exit(runFakeBrowserMCPServer())
+	}
 	os.Exit(m.Run())
 }
 

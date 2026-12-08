@@ -127,7 +127,7 @@ func GenerateOpenAPI() map[string]any {
 			},
 			"/api/v1/desktop/mcp": map[string]any{
 				"post": map[string]any{
-					"summary":  "Streamable HTTP MCP JSON-RPC 2.0 server (initialize, notifications/initialized, ping, tools/list, tools/call)",
+					"summary":  "Streamable HTTP MCP JSON-RPC 2.0 unified gateway (Browser MCP + Cua Driver + desktop_* fallback: initialize, notifications/initialized, ping, tools/list, tools/call)",
 					"security": bearer,
 					"requestBody": map[string]any{
 						"required": true,
@@ -321,6 +321,55 @@ func GenerateOpenAPI() map[string]any {
 						"401": map[string]any{"description": "Unauthorized"},
 						"403": map[string]any{"description": "Tool disabled by policy"},
 						"503": map[string]any{"description": "Cua Driver unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/browser/status": map[string]any{
+				"get": map[string]any{
+					"summary":  "Lightweight Browser MCP availability, mode, backend, version, transport, CDP/auto-connect config, and tool count",
+					"security": bearer,
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Browser MCP status"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Browser MCP unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/browser/tools": map[string]any{
+				"get": map[string]any{
+					"summary":  "List live Browser MCP tools and JSON input schemas",
+					"security": bearer,
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Tool list"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Browser MCP unavailable"},
+					},
+				},
+			},
+			"/api/v1/desktop/browser/call": map[string]any{
+				"post": map[string]any{
+					"summary":  "Invoke any Browser MCP tool directly",
+					"security": bearer,
+					"requestBody": map[string]any{
+						"required": true,
+						"content": map[string]any{
+							"application/json": map[string]any{
+								"schema": map[string]any{
+									"type":     "object",
+									"required": []string{"tool"},
+									"properties": map[string]any{
+										"tool":      map[string]any{"type": "string"},
+										"arguments": map[string]any{"type": "object"},
+									},
+								},
+							},
+						},
+					},
+					"responses": map[string]any{
+						"200": map[string]any{"description": "Tool result"},
+						"400": map[string]any{"description": "Invalid request"},
+						"401": map[string]any{"description": "Unauthorized"},
+						"503": map[string]any{"description": "Browser MCP unavailable"},
 					},
 				},
 			},

@@ -70,6 +70,15 @@ type Config struct {
 	CuaApproveManifest    bool
 	CuaAllowScript        bool
 	CuaTimeout            time.Duration
+	BrowserMode           string
+	BrowserBackend        string
+	BrowserBin            string
+	BrowserAutoConnect    bool
+	BrowserCDPURL         string
+	BrowserEngine         string
+	BrowserProvider       string
+	BrowserTools          string
+	BrowserTimeout        time.Duration
 }
 
 func getEnv(key, fallback string) string {
@@ -170,6 +179,15 @@ func parseFlagsAndEnv(args []string) (Config, bool, error) {
 		cuaApproveFlag    = fs.Bool("cua-approve-capability-manifest", parseBool(os.Getenv("XRD_CUA_APPROVE_CAPABILITY_MANIFEST"), false), "Explicit launcher approval for the Cua capability manifest")
 		cuaAllowScript    = fs.Bool("cua-allow-script", parseBool(os.Getenv("XRD_CUA_ALLOW_SCRIPT"), true), "Allow sandboxed run_script execution via Cua REST/MCP APIs")
 		cuaTimeoutFlag    = fs.Duration("cua-timeout", parseDuration(os.Getenv("XRD_CUA_TIMEOUT"), 30*time.Second), "Default timeout for Cua Driver tool calls")
+		browserModeFlag   = fs.String("browser-mode", getEnv("XRD_BROWSER_MODE", string(desktop.BrowserModeAuto)), "Lightweight browser MCP mode: auto, on, or off")
+		browserBackendFlg = fs.String("browser-backend", getEnv("XRD_BROWSER_BACKEND", string(desktop.BrowserBackendAgentBrowser)), "Browser MCP backend: agent-browser (default), playwright-extension, or chrome-devtools")
+		browserBinFlag    = fs.String("browser-bin", getEnv("XRD_BROWSER_BIN", ""), "Path to browser MCP binary (auto-detected if empty)")
+		browserAutoConn   = fs.Bool("browser-auto-connect", parseBool(os.Getenv("XRD_BROWSER_AUTO_CONNECT"), true), "Auto-connect to running Chrome via CDP when no explicit CDP URL/engine/provider is set")
+		browserCDPURLFlag = fs.String("browser-cdp-url", getEnv("XRD_BROWSER_CDP_URL", ""), "Optional Chrome CDP port or URL (e.g. 9222, http://127.0.0.1:9222, ws://...)")
+		browserEngineFlag = fs.String("browser-engine", getEnv("XRD_BROWSER_ENGINE", ""), "Optional agent-browser engine override (chrome, lightpanda, firefox, obscura)")
+		browserProvFlag   = fs.String("browser-provider", getEnv("XRD_BROWSER_PROVIDER", ""), "Optional agent-browser cloud provider (browserbase, browserless, browseruse, kernel, agentcore)")
+		browserToolsFlag  = fs.String("browser-tools", getEnv("XRD_BROWSER_TOOLS", ""), "Optional agent-browser mcp --tools profile (e.g. core, all, core,network)")
+		browserTimeoutFlg = fs.Duration("browser-timeout", parseDuration(os.Getenv("XRD_BROWSER_TIMEOUT"), 30*time.Second), "Default timeout for browser MCP tool calls")
 		versionFlag       = fs.Bool("version", false, "Print version and exit")
 	)
 
@@ -209,6 +227,15 @@ func parseFlagsAndEnv(args []string) (Config, bool, error) {
 		CuaApproveManifest:    *cuaApproveFlag,
 		CuaAllowScript:        *cuaAllowScript,
 		CuaTimeout:            *cuaTimeoutFlag,
+		BrowserMode:           strings.ToLower(strings.TrimSpace(*browserModeFlag)),
+		BrowserBackend:        strings.ToLower(strings.TrimSpace(*browserBackendFlg)),
+		BrowserBin:            strings.TrimSpace(*browserBinFlag),
+		BrowserAutoConnect:    *browserAutoConn,
+		BrowserCDPURL:         strings.TrimSpace(*browserCDPURLFlag),
+		BrowserEngine:         strings.TrimSpace(*browserEngineFlag),
+		BrowserProvider:       strings.TrimSpace(*browserProvFlag),
+		BrowserTools:          strings.TrimSpace(*browserToolsFlag),
+		BrowserTimeout:        *browserTimeoutFlg,
 	}
 
 	switch cfg.CuaMode {
@@ -234,6 +261,28 @@ func parseFlagsAndEnv(args []string) (Config, bool, error) {
 
 	if cfg.CuaTimeout <= 0 {
 		cfg.CuaTimeout = 30 * time.Second
+	}
+
+	switch cfg.BrowserMode {
+	case "", string(desktop.BrowserModeAuto), string(desktop.BrowserModeOn), string(desktop.BrowserModeOff):
+		if cfg.BrowserMode == "" {
+			cfg.BrowserMode = string(desktop.BrowserModeAuto)
+		}
+	default:
+		return Config{}, false, fmt.Errorf("invalid browser-mode %q: expected auto, on, or off", cfg.BrowserMode)
+	}
+
+	switch cfg.BrowserBackend {
+	case "", string(desktop.BrowserBackendAgentBrowser), string(desktop.BrowserBackendPlaywrightExtension), string(desktop.BrowserBackendChromeDevTools):
+		if cfg.BrowserBackend == "" {
+			cfg.BrowserBackend = string(desktop.BrowserBackendAgentBrowser)
+		}
+	default:
+		return Config{}, false, fmt.Errorf("invalid browser-backend %q: expected agent-browser, playwright-extension, or chrome-devtools", cfg.BrowserBackend)
+	}
+
+	if cfg.BrowserTimeout <= 0 {
+		cfg.BrowserTimeout = 30 * time.Second
 	}
 
 	if cfg.AccountsURL != "" {
@@ -299,12 +348,14 @@ type accountsSessionUser struct {
 }
 
 type Server struct {
-	cfg        Config
-	service    *desktop.Service
-	agentCtrl  *desktop.AgentController
-	cuaClient  desktop.SemanticDriver
-	cuaInitErr error
-	controlGw  *desktop.ControlGateway
+	cfg            Config
+	service        *desktop.Service
+	agentCtrl      *desktop.AgentController
+	cuaClient      desktop.SemanticDriver
+	cuaInitErr     error
+	browserClient  desktop.BrowserDriver
+	browserInitErr error
+	controlGw      *desktop.ControlGateway
 	httpClient *http.Client
 	mu         sync.Mutex
 	activeSess string
@@ -339,6 +390,33 @@ func (c Config) cuaConfig() desktop.CuaConfig {
 	}
 }
 
+func (c Config) browserConfig() desktop.BrowserConfig {
+	mode := desktop.BrowserMode(strings.ToLower(strings.TrimSpace(c.BrowserMode)))
+	if mode == "" {
+		mode = desktop.BrowserModeAuto
+	}
+	backend := desktop.BrowserBackend(strings.ToLower(strings.TrimSpace(c.BrowserBackend)))
+	if backend == "" {
+		backend = desktop.BrowserBackendAgentBrowser
+	}
+	timeout := c.BrowserTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return desktop.BrowserConfig{
+		Mode:         mode,
+		Backend:      backend,
+		BinaryPath:   strings.TrimSpace(c.BrowserBin),
+		AutoConnect:  c.BrowserAutoConnect,
+		CDPURL:       strings.TrimSpace(c.BrowserCDPURL),
+		Engine:       strings.TrimSpace(c.BrowserEngine),
+		Provider:     strings.TrimSpace(c.BrowserProvider),
+		ToolsProfile: strings.TrimSpace(c.BrowserTools),
+		Display:      strings.TrimSpace(c.Display),
+		Timeout:      timeout,
+	}
+}
+
 func NewServer(cfg Config) *Server {
 	var cuaDriver desktop.SemanticDriver
 	cuaClient, cuaErr := desktop.NewCuaClient(cfg.cuaConfig())
@@ -348,25 +426,43 @@ func NewServer(cfg Config) *Server {
 		cuaDriver = cuaClient
 	}
 
+	var browserDriver desktop.BrowserDriver
+	browserClient, browserErr := desktop.NewBrowserClient(cfg.browserConfig())
+	if browserErr != nil {
+		log.Printf("Browser MCP initialization error (mode=%s backend=%s): %v", cfg.BrowserMode, cfg.BrowserBackend, browserErr)
+	} else if browserClient != nil {
+		browserDriver = browserClient
+	}
+
 	return &Server{
-		cfg:        cfg,
-		service:    desktop.GetService(),
-		agentCtrl:  desktop.NewAgentController(cfg.Display),
-		cuaClient:  cuaDriver,
-		cuaInitErr: cuaErr,
-		controlGw:  desktop.NewControlGateway(),
-		httpClient: &http.Client{Timeout: 5 * time.Second},
-		devices:    make(map[string]map[string]any),
-		authCache:  make(map[string]authCacheEntry),
+		cfg:            cfg,
+		service:        desktop.GetService(),
+		agentCtrl:      desktop.NewAgentController(cfg.Display),
+		cuaClient:      cuaDriver,
+		cuaInitErr:     cuaErr,
+		browserClient:  browserDriver,
+		browserInitErr: browserErr,
+		controlGw:      desktop.NewControlGateway(),
+		httpClient:     &http.Client{Timeout: 5 * time.Second},
+		devices:        make(map[string]map[string]any),
+		authCache:      make(map[string]authCacheEntry),
 	}
 }
 
-// Close releases server-owned Cua Driver subprocess resources.
+// Close releases server-owned Cua Driver and Browser MCP subprocess resources.
 func (s *Server) Close() error {
-	if s.cuaClient != nil {
-		return s.cuaClient.Close()
+	var errs []error
+	if s.browserClient != nil {
+		if err := s.browserClient.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	return nil
+	if s.cuaClient != nil {
+		if err := s.cuaClient.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1317,6 +1413,14 @@ func (s *Server) setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/api/v1/desktop/cua/verify", s.apiAuthMiddleware(s.handleCuaVerify))
 	mux.HandleFunc("/api/desktop/cua/call", s.apiAuthMiddleware(s.handleCuaCall))
 	mux.HandleFunc("/api/v1/desktop/cua/call", s.apiAuthMiddleware(s.handleCuaCall))
+	// Lightweight Browser MCP REST APIs (agent-browser default, playwright-extension / chrome-devtools optional)
+	mux.HandleFunc("/api/desktop/browser/status", s.apiAuthMiddleware(s.handleBrowserStatus))
+	mux.HandleFunc("/api/v1/desktop/browser/status", s.apiAuthMiddleware(s.handleBrowserStatus))
+	mux.HandleFunc("/api/desktop/browser/tools", s.apiAuthMiddleware(s.handleBrowserTools))
+	mux.HandleFunc("/api/v1/desktop/browser/tools", s.apiAuthMiddleware(s.handleBrowserTools))
+	mux.HandleFunc("/api/desktop/browser/call", s.apiAuthMiddleware(s.handleBrowserCall))
+	mux.HandleFunc("/api/v1/desktop/browser/call", s.apiAuthMiddleware(s.handleBrowserCall))
+
 	mux.HandleFunc("/api/desktop/mcp", s.apiAuthMiddleware(s.handleMCP))
 	mux.HandleFunc("/api/v1/desktop/mcp", s.apiAuthMiddleware(s.handleMCP))
 
@@ -1342,6 +1446,10 @@ func main() {
 	if srv.cuaInitErr != nil {
 		_ = srv.Close()
 		log.Fatalf("Cua Driver startup error: %v", srv.cuaInitErr)
+	}
+	if srv.browserInitErr != nil {
+		_ = srv.Close()
+		log.Fatalf("Browser MCP startup error: %v", srv.browserInitErr)
 	}
 	mux := srv.setupRoutes()
 

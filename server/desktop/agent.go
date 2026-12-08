@@ -81,6 +81,7 @@ type AgentCapabilities struct {
 	WindowManagement bool                   `json:"window_management"`
 	Apps             bool                   `json:"apps"`
 	CuaDriver        *CuaDriverCapabilities `json:"cua_driver,omitempty"`
+	BrowserMCP       *BrowserCapabilities   `json:"browser_mcp,omitempty"`
 }
 
 // DisplayInfo provides viewport metadata for AI perception
@@ -907,9 +908,11 @@ func sanitizeKey(key string) string {
 	}
 }
 
-// GenerateMCPManifest returns an HTTP JSON tool catalog inspired by MCP tool
-// schemas. It is not a full MCP JSON-RPC or SSE transport; clients should call
-// the REST API with an Authorization Bearer token.
+// GenerateMCPManifest returns an HTTP JSON tool catalog for the fallback
+// desktop_* tools along with discovery metadata for the unified Streamable HTTP
+// MCP JSON-RPC 2.0 gateway (Browser MCP + Cua Driver + desktop_*). Clients
+// should call POST /api/v1/desktop/mcp or the REST endpoints with an
+// Authorization Bearer token.
 func GenerateMCPManifest(serverBaseURL string) map[string]any {
 	actionProperties := map[string]any{
 		"action": map[string]any{
@@ -954,21 +957,24 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 
 	return map[string]any{
 		"protocolVersion": "2024-11-05",
-		"transport":       "http+json catalog (use POST /api/v1/desktop/mcp for Streamable HTTP MCP JSON-RPC 2.0, and /api/v1/desktop/cua/* for semantic REST endpoints)",
+		"transport":       "http+json catalog (use POST /api/v1/desktop/mcp for the unified Streamable HTTP MCP JSON-RPC 2.0 gateway aggregating Browser MCP, Cua Driver, and desktop_* tools; use /api/v1/desktop/browser/* and /api/v1/desktop/cua/* for dedicated REST endpoints)",
 		"auth":            "Authorization: Bearer <token> is required. Session cookies are not accepted on this endpoint.",
 		"serverInfo": map[string]string{
 			"name":    "xworkmate-remote-desktop",
 			"version": "1.0.0",
 		},
 		"endpoints": map[string]any{
-			"mcp_jsonrpc": baseURL + "/api/v1/desktop/mcp",
-			"cua_status":  baseURL + "/api/v1/desktop/cua/status",
-			"cua_tools":   baseURL + "/api/v1/desktop/cua/tools",
-			"cua_observe": baseURL + "/api/v1/desktop/cua/observe",
-			"cua_steps":   baseURL + "/api/v1/desktop/cua/steps",
-			"cua_script":  baseURL + "/api/v1/desktop/cua/script",
-			"cua_verify":  baseURL + "/api/v1/desktop/cua/verify",
-			"cua_call":    baseURL + "/api/v1/desktop/cua/call",
+			"mcp_jsonrpc":    baseURL + "/api/v1/desktop/mcp",
+			"browser_status": baseURL + "/api/v1/desktop/browser/status",
+			"browser_tools":  baseURL + "/api/v1/desktop/browser/tools",
+			"browser_call":   baseURL + "/api/v1/desktop/browser/call",
+			"cua_status":     baseURL + "/api/v1/desktop/cua/status",
+			"cua_tools":      baseURL + "/api/v1/desktop/cua/tools",
+			"cua_observe":    baseURL + "/api/v1/desktop/cua/observe",
+			"cua_steps":      baseURL + "/api/v1/desktop/cua/steps",
+			"cua_script":     baseURL + "/api/v1/desktop/cua/script",
+			"cua_verify":     baseURL + "/api/v1/desktop/cua/verify",
+			"cua_call":       baseURL + "/api/v1/desktop/cua/call",
 		},
 		"tools": []map[string]any{
 			{
