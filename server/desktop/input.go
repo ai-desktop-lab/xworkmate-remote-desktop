@@ -17,11 +17,13 @@ import (
 
 // InputEvent represents a client mouse or keyboard action
 type InputEvent struct {
-	Type   string  `json:"type"`             // "mouse_move", "mouse_down", "mouse_up", "key_down", "key_up", "scroll"
+	Type   string  `json:"type"`             // "mouse_move", "mouse_down", "mouse_up", "key_down", "key_up", "scroll", "resize"
 	X      float64 `json:"x,omitempty"`      // normalized x coordinate (0.0 to 1.0)
 	Y      float64 `json:"y,omitempty"`      // normalized y coordinate (0.0 to 1.0)
 	Button int     `json:"button,omitempty"` // mouse button: 1=left, 2=middle, 3=right, 4=scroll_up, 5=scroll_down
 	Key    string  `json:"key,omitempty"`    // key symbol or keycode
+	Width  int     `json:"width,omitempty"`  // target display width for "resize"
+	Height int     `json:"height,omitempty"` // target display height for "resize"
 }
 
 // XdotoolInjector injects inputs by writing to a persistent xdotool process stdin

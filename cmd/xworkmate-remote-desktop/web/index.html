@@ -531,7 +531,30 @@
       inputDc = pc.createDataChannel("input", { ordered: true });
       moveDc = pc.createDataChannel("input-move", { ordered: false, maxRetransmits: 0 });
 
-      inputDc.onopen = () => console.log("Input data channel open");
+      let resizeTimer = null;
+      let lastSentW = 0;
+      let lastSentH = 0;
+      function sendResizeIfNeeded() {
+        if (!inputDc || inputDc.readyState !== "open") return;
+        const w = Math.max(640, Math.round(video.clientWidth) & ~1);
+        const h = Math.max(360, Math.round(video.clientHeight) & ~1);
+        if (w === lastSentW && h === lastSentH) return;
+        lastSentW = w;
+        lastSentH = h;
+        sendInputEvent(inputDc, { type: "resize", width: w, height: h });
+      }
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => {
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(sendResizeIfNeeded, 500);
+        });
+        ro.observe(video);
+      }
+
+      inputDc.onopen = () => {
+        console.log("Input data channel open");
+        sendResizeIfNeeded();
+      };
       moveDc.onopen = () => console.log("Move data channel open");
 
       pc.ontrack = (event) => {

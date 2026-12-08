@@ -140,6 +140,12 @@ func (w *WebRTCServer) InitPeerConnectionWithOptions(iceServers []string, opts W
 				log.Printf("Ignoring non-mouse_move input event on %s channel: %s", label, event.Type)
 				return
 			}
+			if event.Type == "resize" {
+				if err := setDisplayResolution(event.Width, event.Height); err != nil {
+					log.Printf("Failed to resize display to %dx%d: %v", event.Width, event.Height, err)
+				}
+				return
+			}
 			if err := w.inputInjector.Inject(event); err != nil {
 				log.Printf("Failed to inject input event: %v", err)
 			}
