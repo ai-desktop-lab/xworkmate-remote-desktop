@@ -979,7 +979,7 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 		"tools": []map[string]any{
 			{
 				"name":        "desktop_screenshot",
-				"description": "Capture a live screenshot of the remote desktop display. Returns base64 encoded PNG and dimensions. Requires Bearer token.",
+				"description": "FALLBACK ONLY: Capture a raw full-screen screenshot (base64 PNG). Do NOT use as the default loop; prefer agent_browser_* for web pages and cua-driver get_window_state (with query) for native apps. Requires Bearer token.",
 				"inputSchema": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -996,7 +996,7 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 			},
 			{
 				"name":        "desktop_action",
-				"description": "Execute a single mouse or keyboard action on the remote desktop display. Requires Bearer token.",
+				"description": "FALLBACK ONLY: Execute a pixel/keyboard action (or semantic action if element_token/menu_path is set). Do NOT click icons to launch apps (use cua launch_app or /desktop/launch) or drive web pages (use agent_browser_*). Requires Bearer token.",
 				"inputSchema": map[string]any{
 					"type":       "object",
 					"required":   []string{"action"},
@@ -1005,7 +1005,7 @@ func GenerateMCPManifest(serverBaseURL string) map[string]any {
 			},
 			{
 				"name":        "desktop_batch_actions",
-				"description": "Execute a sequence of actions and optionally return the resulting screenshot. Requires Bearer token.",
+				"description": "FALLBACK ONLY: Execute a sequence of pixel/keyboard actions and optionally return a screenshot. Prefer cua run_steps/run_script or agent_browser_* when semantic controls exist. Requires Bearer token.",
 				"inputSchema": map[string]any{
 					"type":     "object",
 					"required": []string{"actions"},

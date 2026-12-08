@@ -154,7 +154,7 @@ func (s *Server) handleMCPInitialize(w http.ResponseWriter, req mcpRPCRequest) {
 			"name":    "xworkmate-remote-desktop",
 			"version": version,
 		},
-		"instructions": "XWorkmate Remote Desktop MCP server. Prefer lightweight browser MCP tools (agent-browser by default) for Chrome/web automation, cua-driver semantic tools for native OS apps/dialogs, and desktop_* tools for fallback screenshot, pixel actuation, clipboard, and X11 window control.",
+		"instructions": "XWorkmate Remote Desktop MCP server. RULES: (1) Web URLs/pages -> ALWAYS use agent_browser_* tools (never click browser icons or screenshot web pages). (2) Open apps (e.g. terminal) -> ALWAYS use launch_app / list_apps (never click desktop/taskbar icons). (3) Native OS windows -> ALWAYS use get_window_state (with query + since:'latest') and run_steps/run_script with element_token; avoid get_desktop_state unless the accessibility tree is empty. (4) desktop_* tools are LAST-RESORT FALLBACK ONLY when semantic tools cannot reach the target.",
 	})
 }
 

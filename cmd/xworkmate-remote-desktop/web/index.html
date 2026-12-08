@@ -921,10 +921,14 @@ Authorization: Bearer ${tok}
 - **Cua Driver (OS Native / Dialogs)**: ${cuaLine}
 - **Unified MCP JSON-RPC 2.0**: POST ${mcpEndpoint}
 
-## Execution Priority
-1. **Web Tasks**: Call \`POST ${mcpEndpoint}\` (\`tools/list\` / \`tools/call\` with \`agent_browser_*\`) or \`${endpoints.browser_call || origin + "/api/v1/desktop/browser/call"}\`.
-2. **OS Native Apps & Dialogs**: Call \`POST ${mcpEndpoint}\` (\`get_window_state\`, \`run_steps\`, \`run_script\`, \`verify_state\`) or \`${endpoints.cua_observe || origin + "/api/v1/desktop/cua/observe"}\`.
-3. **Pixel & Window Fallback**: \`${endpoints.screenshot || origin + "/api/v1/desktop/screenshot"}\`, \`${endpoints.action || origin + "/api/v1/desktop/action"}\`, \`${endpoints.windows_focus || origin + "/api/v1/desktop/windows/focus"}\`.
+## Execution Priority & Hard Rules (Anti-Screenshot-Loop)
+1. **Discover First**: Call \`POST ${mcpEndpoint}\` (\`tools/list\`) or \`GET ${origin}/api/v1/desktop/info\` first. NEVER start a task with full-screen screenshots (\`desktop_screenshot\` or \`get_desktop_state\`).
+2. **Web Tasks -> \`agent-browser\`**: For any web URL or browser workflow, use \`agent_browser_*\` tools via MCP or \`${endpoints.browser_call || origin + "/api/v1/desktop/browser/call"}\`. Do NOT click browser icons or use pixel coordinates on web pages.
+3. **Open Apps -> \`launch_app\` / \`/launch\`**: To start an app (e.g. terminal, browser, editor), use \`list_apps\` / \`launch_app\` (CUA) or \`POST ${endpoints.launch || origin + "/api/v1/desktop/launch"}\`. NEVER click desktop/taskbar icons by coordinates.
+4. **Native Windows -> \`get_window_state\` + \`run_steps\`**: Observe via \`get_window_state\` (with \`pid\`/\`window_id\`, \`query\`, and \`since:"latest"\`) and act via \`element_token\` in \`run_steps\` / \`run_script\`, then check \`verify_state\`. Use \`get_desktop_state\` or \`/screenshot\` + \`/action\` ONLY as a last-resort fallback when the accessibility tree is empty (max 2 attempts before switching layers).
+5. **No Phantom Files**: Never assume \`/tmp/*.png\` exists unless you explicitly wrote the HTTP response bytes to disk.
+
+## Fallback Perception, Actuation & Windows
 
 ## Discovery
 - Live Capabilities: GET ${origin}/api/v1/desktop/info
